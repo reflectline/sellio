@@ -1,0 +1,380 @@
+﻿
+├─ data
+│  └─ items.json
+├─ dump.txt
+├─ package.json
+├─ package-lock.json
+├─ server.ts
+├─ src
+│  ├─ constants.ts
+│  ├─ types.ts
+│  ├─ utils.ts
+│  └─ validation.ts
+└─ tsconfig.json
+
+
+server.ts ------------------------
+
+import Fastify from 'fastify';
+
+import items from 'data/items.json' with { type: 'json' };
+import { Item } from 'src/types.ts';
+import { ItemsGetInQuerySchema, ItemUpdateInSchema } from 'src/validation.ts';
+import { treeifyError, ZodError } from 'zod';
+import { doesItemNeedRevision } from './src/utils.ts';
+
+const ITEMS = items as Item[];
+
+const fastify = Fastify({
+  logger: true,
+});
+
+await fastify.register((await import('@fastify/middie')).default);
+
+// РСЃРєСѓСЃС‚РІРµРЅРЅР°СЏ Р·Р°РґРµСЂР¶РєР° РѕС‚РІРµС‚РѕРІ, С‡С‚РѕР±С‹ РјРѕР¶РЅРѕ Р±С‹Р»Рѕ РїСЂРѕС‚РµСЃС‚РёСЂРѕРІР°С‚СЊ СЃРѕСЃС‚РѕСЏРЅРёСЏ Р·Р°РіСЂСѓР·РєРё
+fastify.use((_, __, next) =>
+  new Promise(res => setTimeout(res, 300 + Math.random() * 700)).then(next),
+);
+
+// РќР°СЃС‚СЂРѕР№РєР° CORS
+fastify.use((_, reply, next) => {
+  reply.setHeader('Access-Control-Allow-Origin', '*');
+  next();
+});
+
+interface ItemGetRequest extends Fastify.RequestGenericInterface {
+  Params: {
+    id: string;
+  };
+}
+
+fastify.get<ItemGetRequest>('/items/:id', (request, reply) => {
+  const itemId = Number(request.params.id);
+
+  if (!Number.isFinite(itemId)) {
+    reply
+      .status(400)
+      .send({ success: false, error: 'Item ID path param should be a number' });
+    return;
+  }
+
+  const item = ITEMS.find(item => item.id === itemId);
+
+  if (!item) {
+    reply
+      .status(404)
+      .send({ success: false, error: "Item with requested id doesn't exist" });
+    return;
+  }
+
+  return {
+    ...item,
+    needsRevision: doesItemNeedRevision(item),
+  };
+});
+
+interface ItemsGetRequest extends Fastify.RequestGenericInterface {
+  Querystring: {
+    q?: string;
+    limit?: string;
+    skip?: string;
+    categories?: string;
+    needsRevision?: string;
+  };
+}
+
+fastify.get<ItemsGetRequest>('/items', request => {
+  const {
+    q,
+    limit,
+    skip,
+    needsRevision,
+    categories,
+    sortColumn,
+    sortDirection,
+  } = ItemsGetInQuerySchema.parse(request.query);
+
+  const filteredItems = ITEMS.filter(item => {
+    return (
+      item.title.toLowerCase().includes(q.toLowerCase()) &&
+      (!needsRevision || doesItemNeedRevision(item)) &&
+      (!categories?.length ||
+        categories.some(category => item.category === category))
+    );
+  });
+
+  return {
+    items: filteredItems
+      .toSorted((item1, item2) => {
+        let comparisonValue = 0;
+
+        if (!sortDirection) return comparisonValue;
+
+        if (sortColumn === 'title') {
+          comparisonValue = item1.title.localeCompare(item2.title);
+        } else if (sortColumn === 'createdAt') {
+          comparisonValue =
+            new Date(item1.createdAt).valueOf() -
+            new Date(item2.createdAt).valueOf();
+        }
+
+        return (sortDirection === 'desc' ? -1 : 1) * comparisonValue;
+      })
+      .slice(skip, skip + limit)
+      .map(item => ({
+        category: item.category,
+        title: item.title,
+        price: item.price,
+        needsRevision: doesItemNeedRevision(item),
+      })),
+    total: filteredItems.length,
+  };
+});
+
+interface ItemUpdateRequest extends Fastify.RequestGenericInterface {
+  Params: {
+    id: string;
+  };
+}
+
+fastify.put<ItemUpdateRequest>('/items/:id', (request, reply) => {
+  const itemId = Number(request.params.id);
+
+  if (!Number.isFinite(itemId)) {
+    reply
+      .status(400)
+      .send({ success: false, error: 'Item ID path param should be a number' });
+    return;
+  }
+
+  const itemIndex = ITEMS.findIndex(item => item.id === itemId);
+
+  if (itemIndex === -1) {
+    reply
+      .status(404)
+      .send({ success: false, error: "Item with requested id doesn't exist" });
+    return;
+  }
+
+  try {
+    const parsedData = ItemUpdateInSchema.parse({
+      category: ITEMS[itemIndex].category,
+      ...(request.body as {}),
+    });
+
+    ITEMS[itemIndex] = {
+      id: ITEMS[itemIndex].id,
+      createdAt: ITEMS[itemIndex].createdAt,
+      updatedAt: new Date().toISOString(),
+      ...parsedData,
+    };
+
+    return { success: true };
+  } catch (error) {
+    if (error instanceof ZodError) {
+      reply.status(400).send({ success: false, error: treeifyError(error) });
+      return;
+    }
+
+    throw error;
+  }
+});
+
+const port = Number(process.env.port) ?? 8080;
+
+fastify.listen({ port }, function (err, _address) {
+  if (err) {
+    fastify.log.error(err);
+    process.exit(1);
+  }
+
+  fastify.log.debug(`Server is listening on port ${port}`);
+});
+
+
+
+
+constants.ts ------------------------
+
+export const ITEM_CATEGORIES = {
+  AUTO: 'auto',
+  REAL_ESTATE: 'real_estate',
+  ELECTRONICS: 'electronics',
+} as const;
+
+
+
+
+types.ts ------------------------
+
+export type Item = {
+  id: number;
+  title: string;
+  description?: string;
+  price: number | null;
+  createdAt: string;
+  updatedAt: string;
+} & (
+  | {
+      category: 'auto';
+      params: AutoItemParams;
+    }
+  | {
+      category: 'real_estate';
+      params: RealEstateItemParams;
+    }
+  | {
+      category: 'electronics';
+      params: ElectronicsItemParams;
+    }
+);
+
+type AutoItemParams = {
+  brand?: string;
+  model?: string;
+  yearOfManufacture?: number;
+  transmission?: 'automatic' | 'manual';
+  mileage?: number;
+  enginePower?: number;
+};
+
+type RealEstateItemParams = {
+  type?: 'flat' | 'house' | 'room';
+  address?: string;
+  area?: number;
+  floor?: number;
+};
+
+type ElectronicsItemParams = {
+  type?: 'phone' | 'laptop' | 'misc';
+  brand?: string;
+  model?: string;
+  condition?: 'new' | 'used';
+  color?: string;
+};
+
+export type ItemSortColumn = Extract<keyof Item, 'title' | 'createdAt'>;
+
+export type SortDirection = 'asc' | 'desc';
+
+
+
+
+utils.ts ------------------------
+
+import type { Item } from './types.ts';
+import {
+  AutoItemParamsSchema,
+  ElectronicsEstateItemParamsSchema,
+  RealEstateItemParamsSchema,
+} from './validation.ts';
+
+export const doesItemNeedRevision = (item: Item): boolean =>
+  !Boolean(item.description) ||
+  !(() => {
+    if (item.category === 'auto')
+      return AutoItemParamsSchema.safeParse(item.params).success;
+    if (item.category === 'real_estate')
+      return RealEstateItemParamsSchema.safeParse(item.params).success;
+
+    return ElectronicsEstateItemParamsSchema.safeParse(item.params).success;
+  })();
+
+
+
+
+validation.ts ------------------------
+
+import { z } from 'zod';
+import { ITEM_CATEGORIES } from './constants.ts';
+import { ItemSortColumn, SortDirection } from './types.ts';
+
+const AutoTransmissionSchema = z.enum(['automatic', 'manual']);
+
+export const AutoItemParamsSchema = z.strictObject({
+  brand: z.string().nonempty(),
+  model: z.string().nonempty(),
+  yearOfManufacture: z.number().int().positive(),
+  transmission: AutoTransmissionSchema,
+  mileage: z.number().positive(),
+  enginePower: z.number().int().positive(),
+});
+
+const RealEstateTypeSchema = z.enum(['flat', 'house', 'room']);
+
+export const RealEstateItemParamsSchema = z.strictObject({
+  type: RealEstateTypeSchema,
+  address: z.string().nonempty(),
+  area: z.number().positive(),
+  floor: z.number().int().positive(),
+});
+
+const ElectronicsTypeSchema = z.enum(['phone', 'laptop', 'misc']);
+const ElectronicsConditionSchema = z.enum(['new', 'used']);
+
+export const ElectronicsEstateItemParamsSchema = z.strictObject({
+  type: ElectronicsTypeSchema,
+  brand: z.string().nonempty(),
+  model: z.string().nonempty(),
+  condition: ElectronicsConditionSchema,
+  color: z.string().nonempty(),
+});
+
+const CategorySchema = z.enum(Object.values(ITEM_CATEGORIES));
+
+export const ItemsGetInQuerySchema = z.object({
+  q: z.string().trim().optional().default(''),
+  limit: z
+    .string()
+    .optional()
+    .transform(val => (val ? parseInt(val, 10) : undefined))
+    .pipe(z.number().int().positive().optional().default(10)),
+  skip: z
+    .string()
+    .optional()
+    .transform(val => (val ? parseInt(val, 10) : undefined))
+    .pipe(z.number().int().min(0).optional().default(0)),
+  categories: z
+    .string()
+    .optional()
+    .transform(val => (val ? val.split(',').map(s => s.trim()) : undefined))
+    .pipe(z.array(CategorySchema).optional()),
+  needsRevision: z
+    .string()
+    .optional()
+    .transform(val => {
+      if (!val) return undefined;
+      return val === 'true' || val === '1';
+    })
+    .pipe(z.boolean().optional().default(false)),
+  sortColumn: z.enum<ItemSortColumn[]>(['title', 'createdAt']).optional(),
+  sortDirection: z.enum<SortDirection[]>(['asc', 'desc']).optional(),
+});
+
+export const ItemUpdateInSchema = z
+  .object({
+    category: CategorySchema,
+    title: z.string(),
+    description: z.string().optional(),
+    price: z.number().min(0),
+  })
+  .and(
+    z.discriminatedUnion('category', [
+      z.object({
+        category: z.literal(ITEM_CATEGORIES.AUTO),
+        params: AutoItemParamsSchema.partial(),
+      }),
+      z.object({
+        category: z.literal(ITEM_CATEGORIES.REAL_ESTATE),
+        params: RealEstateItemParamsSchema.partial(),
+      }),
+      z.object({
+        category: z.literal(ITEM_CATEGORIES.ELECTRONICS),
+        params: ElectronicsEstateItemParamsSchema.partial(),
+      }),
+    ]),
+  );
+
+
+
+
