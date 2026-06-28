@@ -1,9 +1,8 @@
 # 🚀 Sellio
 
-A modern full-stack classifieds application built with **React**, **TypeScript**, **Express**, **TanStack Query**, and **Feature-Sliced Design (FSD)**.
+AI-powered classifieds application built with React, TypeScript, Express, and Feature-Sliced Design (FSD).
 
-Sellio allows users to browse, create, edit, and manage advertisements across multiple categories with a clean, responsive interface. The application also includes AI-powered tools for generating advertisement descriptions and estimating market prices.
-
+Sellio demonstrates how large language models can enhance the advertisement creation process. The built-in AI assistant analyzes listing data, generates compelling descriptions, estimates realistic market prices, and helps users publish higher-quality advertisements with less effort.
 > **Note:** AI features require a locally running Ollama instance.
 
 ---
